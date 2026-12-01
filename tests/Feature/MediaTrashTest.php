@@ -441,6 +441,46 @@ it('replaces a record stored under a custom path', function () {
         ->and($entry->trash_path)->toBe("{$entry->uuid}/pic.jpg");
 });
 
+it('leaves the file alone when the previous one cannot be copied to the trash', function () {
+    $media = storedMedia();
+    $old = Storage::disk('media')->get($media->path);
+    faultyDisk('media-trash')->failWrites = 1;
+
+    expect(trashReason(fn () => app(MediaTrash::class)->replace($media, UploadedFile::fake()->image('new.jpg'))))
+        ->toBe(MediaTrashReason::TrashWriteFailed)
+        ->and(Storage::disk('media')->get($media->path))->toBe($old)
+        ->and(MediaTrashEntry::query()->sole()->state)->toBe(MediaTrashState::Failed);
+});
+
+it('records both failures when the previous file cannot be put back', function () {
+    $adapter = faultyDisk('media');
+    $media = storedMedia();
+    $old = Storage::disk('media')->get($media->path);
+    $adapter->failWrites = 2;
+
+    expect(trashReason(fn () => app(MediaTrash::class)->replace($media, UploadedFile::fake()->image('new.jpg'))))
+        ->toBe(MediaTrashReason::WriteFailed);
+
+    $entry = MediaTrashEntry::query()->sole();
+
+    expect($entry->error)->toContain('Запись нового файла')->toContain('возврат прежнего файла')
+        ->and($entry->isRestorable())->toBeTrue()
+        ->and(Storage::disk('media-trash')->get($entry->trash_path))->toBe($old);
+});
+
+it('removes the written file when the record was deleted during the replacement', function () {
+    $media = storedMedia();
+    // Штатное удаление мимо замка: строка исчезает между перечитыванием и сохранением.
+    Event::listen('eloquent.saving: '.Media::class, fn (Media $saving) => DB::table('media')->where('id', $saving->id)->delete());
+
+    expect(trashReason(fn () => app(MediaTrash::class)->replace($media, UploadedFile::fake()->image('new.jpg', width: 40, height: 20))))
+        ->toBe(MediaTrashReason::Conflict);
+
+    Storage::disk('media')->assertMissing($media->path);
+
+    expect(MediaTrashEntry::query()->sole()->state)->toBe(MediaTrashState::Failed);
+});
+
 // restore() -------------------------------------------------------------------
 
 it('restores the previous file after a replacement', function () {
@@ -492,21 +532,96 @@ it('restores a deleted record with the same id, uuid and metadata', function () 
     Event::assertNotDispatched(MediaAddedEvent::class);
 });
 
-it('restores from a failed entry that has a verified copy', function () {
+it('finishes an interrupted delete that left the row without its file', function () {
+    Event::fake([MediaRestoredEvent::class]);
+    $adapter = faultyDisk('media');
+    $media = storedMedia();
+    $content = Storage::disk('media')->get($media->path);
+    Event::listen('eloquent.deleted: '.Media::class, function () use ($adapter) {
+        // Хук уже стёр файл; возврат из копии тоже не удаётся.
+        $adapter->failWrites = 1;
+
+        throw new RuntimeException('observer failed');
+    });
+
+    expect(fn () => app(MediaTrash::class)->trash($media))->toThrow(RuntimeException::class);
+
+    $entry = MediaTrashEntry::query()->sole();
+    Storage::disk('media')->assertMissing($media->path);
+
+    expect($entry->state)->toBe(MediaTrashState::Failed)
+        ->and($entry->error)->toContain('observer failed')->toContain('возврат файла')
+        ->and($entry->isRestorable())->toBeTrue();
+
+    $restored = app(MediaTrash::class)->restore($entry);
+
+    expect($restored->id)->toBe($media->id)
+        ->and(Media::query()->count())->toBe(1)
+        ->and(Storage::disk('media')->get($media->path))->toBe($content)
+        ->and($entry->refresh()->state)->toBe(MediaTrashState::Restored);
+
+    Event::assertDispatchedTimes(MediaRestoredEvent::class, 1);
+});
+
+it('finishes an interrupted delete that left the file without its row', function () {
     $adapter = faultyDisk('media');
     $media = storedMedia();
     $content = Storage::disk('media')->get($media->path);
     $adapter->failDeletes = true;
-    trashReason(fn () => app(MediaTrash::class)->trash($media));
-    $adapter->failDeletes = false;
-    Storage::disk('media')->delete($media->path);
-    $entry = MediaTrashEntry::query()->sole();
 
+    expect(trashReason(fn () => app(MediaTrash::class)->trash($media)))->toBe(MediaTrashReason::OriginalNotRemoved);
+
+    $entry = MediaTrashEntry::query()->sole();
     $restored = app(MediaTrash::class)->restore($entry);
 
-    expect($entry->state)->toBe(MediaTrashState::Failed)
-        ->and($restored->uuid)->toBe($media->uuid)
-        ->and(Storage::disk('media')->get($media->path))->toBe($content);
+    expect($restored->uuid)->toBe($media->uuid)
+        ->and(Media::query()->findOrFail($media->id)->path)->toBe($media->path)
+        ->and(Storage::disk('media')->get($media->path))->toBe($content)
+        ->and($entry->refresh()->state)->toBe(MediaTrashState::Restored);
+});
+
+it('restores a replacement from a failed entry', function () {
+    $media = storedMedia();
+    $old = Storage::disk('media')->get($media->path);
+    Event::listen('eloquent.saved: '.Media::class, function (Media $saved) {
+        if ($saved->width === 40) {
+            throw new RuntimeException('observer failed');
+        }
+    });
+
+    expect(fn () => app(MediaTrash::class)->replace($media, UploadedFile::fake()->image('new.jpg', width: 40, height: 20)))
+        ->toThrow(RuntimeException::class);
+
+    $entry = MediaTrashEntry::query()->sole();
+    app(MediaTrash::class)->restore($entry);
+
+    expect(Storage::disk('media')->get($media->path))->toBe($old)
+        ->and($entry->refresh()->state)->toBe(MediaTrashState::Restored)
+        ->and(MediaTrashEntry::query()->count())->toBe(2);
+});
+
+it('keeps the entry restorable when the file cannot be returned from the trash', function () {
+    $adapter = faultyDisk('media');
+    $media = storedMedia();
+    $entry = app(MediaTrash::class)->trash($media);
+    $adapter->failWrites = 1;
+
+    expect(trashReason(fn () => app(MediaTrash::class)->restore($entry)))->toBe(MediaTrashReason::WriteFailed)
+        ->and(Media::query()->count())->toBe(0)
+        ->and($entry->refresh()->state)->toBe(MediaTrashState::Stored);
+
+    Storage::disk('media')->assertMissing($media->path);
+    Storage::disk('media-trash')->assertExists($entry->trash_path);
+});
+
+it('does not restore a replacement while the trash is off', function () {
+    $media = storedMedia();
+    $new = UploadedFile::fake()->image('new.jpg', width: 40, height: 20);
+    $entry = app(MediaTrash::class)->replace($media, $new);
+    config()->set('media.trash.disk', null);
+
+    expect(trashReason(fn () => app(MediaTrash::class)->restore($entry)))->toBe(MediaTrashReason::TrashDisabled)
+        ->and(Storage::disk('media')->get($media->path))->toBe($new->getContent());
 });
 
 it('refuses to restore over an occupied id, uuid or path', function (string $case) {
@@ -604,6 +719,18 @@ it('skips locked entries and keeps going after a failure', function () {
         ->and($locked->refresh()->error)->toBeNull()
         ->and($broken->refresh()->error)->not->toBeNull()
         ->and($broken->state)->toBe(MediaTrashState::Stored);
+});
+
+it('reaches entries behind the ones it cannot purge', function () {
+    $trash = app(MediaTrash::class);
+    $stuck = $trash->trash(storedMedia());
+    $next = $trash->trash(storedMedia());
+    MediaTrashEntry::query()->update(['expires_at' => now()->subMinute()]);
+    Cache::store('array')->lock("media:file-op:{$stuck->media_id}", 10)->get();
+
+    expect($trash->prune(limit: 1))->toBe(1)
+        ->and($next->refresh()->state)->toBe(MediaTrashState::Purged)
+        ->and($stuck->refresh()->state)->toBe(MediaTrashState::Stored);
 });
 
 it('exits quietly when the trash is off or its table is missing', function () {

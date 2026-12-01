@@ -38,6 +38,8 @@ class MediaTrash
      */
     public function replace(Media $media, UploadedFile|HttpFile $file, array $context = []): MediaTrashEntry
     {
+        $this->guardEnabled();
+
         [$fresh, $entry] = $this->withLock($this->mediaId($media), function () use ($media, $file, $context): array {
             $fresh = $this->freshMedia($this->mediaId($media))
                 ?? throw MediaTrashException::because(MediaTrashReason::Conflict, 'Записи больше нет.');
@@ -61,6 +63,8 @@ class MediaTrash
      */
     public function trash(Media $media, array $context = []): MediaTrashEntry
     {
+        $this->guardEnabled();
+
         $entry = $this->withLock($this->mediaId($media), function () use ($media, $context): MediaTrashEntry {
             $fresh = $this->freshMedia($this->mediaId($media))
                 ?? throw MediaTrashException::because(MediaTrashReason::Conflict, 'Записи больше нет.');
@@ -186,7 +190,12 @@ class MediaTrash
     {
         $purged = 0;
 
-        foreach ($this->expiredQuery($now)->orderBy('id')->limit($limit)->get() as $entry) {
+        // Обход по id, а не первая пачка: застрявшие записи в начале очереди не закрывают остальные.
+        foreach ($this->expiredQuery($now)->lazyById(100) as $entry) {
+            if ($purged >= $limit) {
+                break;
+            }
+
             try {
                 $this->purge($entry);
                 $purged++;
@@ -302,15 +311,15 @@ class MediaTrash
             $source = Storage::disk($entry->trash_disk)->readStream($entry->trash_path);
             $target = fopen($local, 'wb');
 
-            if (! is_resource($source) || ! is_resource($target)) {
-                throw MediaTrashException::because(MediaTrashReason::NotRestorable, 'Файл корзины не читается.');
-            }
-
             try {
+                if (! is_resource($source) || ! is_resource($target)) {
+                    throw MediaTrashException::because(MediaTrashReason::NotRestorable, 'Файл корзины не читается.');
+                }
+
                 stream_copy_to_stream($source, $target);
             } finally {
-                fclose($source);
-                fclose($target);
+                $this->closeStream($source);
+                $this->closeStream($target);
             }
 
             clearstatcache(true, $local);
@@ -332,25 +341,41 @@ class MediaTrash
         $model = config()->string('media.model');
         $snapshot = $entry->snapshot;
 
-        $taken = $model::query()->useWritePdo()
+        $rows = $model::query()->useWritePdo()
             ->where('id', $entry->media_id)
             ->orWhere('uuid', $entry->media_uuid)
-            ->exists();
+            ->get();
+        $fileExists = $this->objectExists($entry->original_disk, $entry->original_path);
 
-        if ($taken) {
+        // Незавершённое удаление оставляет половину состояния: строку без файла или файл без строки.
+        $unfinished = in_array($entry->state, [MediaTrashState::Applying, MediaTrashState::Failed], true);
+        $onlyRow = $rows->count() === 1 ? $rows->first() : null;
+        $sameRow = $onlyRow !== null && $onlyRow->id === $entry->media_id && $onlyRow->uuid === $entry->media_uuid
+            ? $onlyRow
+            : null;
+
+        if ($rows->isNotEmpty() && ! ($unfinished && $sameRow !== null && ! $fileExists)) {
             throw MediaTrashException::because(MediaTrashReason::Conflict, 'Запись с таким id или uuid уже существует.');
         }
 
-        if ($this->objectExists($entry->original_disk, $entry->original_path)) {
+        $ownFile = $fileExists && $unfinished && $this->objectSize($entry->original_disk, $entry->original_path) === $entry->size;
+
+        if ($fileExists && ! $ownFile) {
             throw MediaTrashException::because(MediaTrashReason::Conflict, 'Путь файла на диске записи уже занят.');
         }
 
-        $copyError = $this->copyFromTrash($entry);
+        if (! $ownFile) {
+            $copyError = $this->copyFromTrash($entry);
 
-        if ($copyError !== null) {
-            $this->deleteObject($entry->original_disk, $entry->original_path);
+            if ($copyError !== null) {
+                $this->deleteObject($entry->original_disk, $entry->original_path);
 
-            throw MediaTrashException::because(MediaTrashReason::WriteFailed, 'Файл не возвращён из корзины: '.$copyError);
+                throw MediaTrashException::because(MediaTrashReason::WriteFailed, 'Файл не возвращён из корзины: '.$copyError);
+            }
+        }
+
+        if ($sameRow !== null) {
+            return $sameRow;
         }
 
         // setRawAttributes: forceFill пропустил бы уже закодированный JSON metadata через cast второй раз.
@@ -362,8 +387,10 @@ class MediaTrash
         try {
             $media->getConnection()->transaction(fn (): bool => $media->save());
         } catch (Throwable $e) {
-            // Путь был свободен по проверке под замком: объект записан этим вызовом.
-            $this->deleteObject($entry->original_disk, $entry->original_path);
+            // Объект, записанный этим вызовом, убирается; оставшийся от незавершённого удаления - нет.
+            if (! $ownFile) {
+                $this->deleteObject($entry->original_disk, $entry->original_path);
+            }
 
             throw $e;
         } finally {
@@ -415,9 +442,7 @@ class MediaTrash
 
     private function guard(Media $media): void
     {
-        if (! $this->isEnabled()) {
-            throw MediaTrashException::because(MediaTrashReason::TrashDisabled, 'Корзина выключена: не задан media.trash.disk.');
-        }
+        $this->guardEnabled();
 
         if (! $media->isReady()) {
             throw MediaTrashException::because(MediaTrashReason::NotReady, 'Загрузка файла записи не завершена.');
@@ -440,6 +465,13 @@ class MediaTrash
 
         if (! $media->disk || ! $media->path || ! $this->objectExists($media->disk, $media->path)) {
             throw MediaTrashException::because(MediaTrashReason::NoFile, 'Файла записи нет на её диске.');
+        }
+    }
+
+    private function guardEnabled(): void
+    {
+        if (! $this->isEnabled()) {
+            throw MediaTrashException::because(MediaTrashReason::TrashDisabled, 'Корзина выключена: не задан media.trash.disk.');
         }
     }
 
