@@ -87,6 +87,18 @@ return [
     'url_disk_aliases' => [],
 
     /**
+     * Trash for replaced and deleted files (Elegantly\Media\Trash\MediaTrash).
+     * `disk` = null turns the trash off: every operation is refused with `trash_disabled`.
+     * `lock_store` must be a cache store shared by all application nodes; null = default store.
+     */
+    'trash' => [
+        'disk' => env('MEDIA_TRASH_DISK'),
+        'retention_days' => 30,
+        'lock_seconds' => 300,
+        'lock_store' => env('MEDIA_TRASH_LOCK_STORE'),
+    ],
+
+    /**
      * Queue connection name to use when dispatching media conversion jobs.
      */
     'queue_connection' => env('QUEUE_CONNECTION', 'sync'),

@@ -864,6 +864,38 @@ php artisan media-conversions:retry
 
 This provides a convenient way to process conversions in bulk or automate them within your workflows.
 
+### Replacing a file in place and the trash
+
+`Elegantly\Media\Trash\MediaTrash` replaces the file of an existing `Media` at its current path and deletes a
+`Media` so that the previous file and a snapshot of its row stay in a private trash disk and can be restored.
+
+```php
+$trash = app(\Elegantly\Media\Trash\MediaTrash::class);
+
+$entry = $trash->replace($media, $uploadedFile, ['user_id' => 1]); // same path, same URL
+$entry = $trash->trash($media);                                   // row deleted, file moved to the trash
+$media = $trash->restore($entry);                                 // same id and uuid, file back in place
+$trash->purge($entry);                                            // remove the trashed file now
+```
+
+- Setup: publish the `create_media_trash_entries_table` migration stub (`media-migrations` tag) and set
+  `media.trash.disk` to a private disk. With `disk = null` every operation throws
+  `MediaTrashException` with reason `trash_disabled`.
+- `media.trash.lock_store` must be a cache store shared by all application nodes: each operation takes the
+  lock `media:file-op:{mediaId}` and answers `busy` when it is held.
+- Only plain records are accepted: one file, no conversions, no related records, no directory, upload
+  finished. Refusals carry a `MediaTrashReason` (`not_ready`, `has_conversions`, `has_related`,
+  `is_directory`, `no_file`, `mime_mismatch`, `conflict`, ...).
+- `replace()` requires the same MIME type and updates `size`, `mime_type`, `width`, `height`,
+  `aspect_ratio`. `average_color` and `metadata` are left as they are.
+- Every operation is recorded in `media_trash_entries` (`preparing` -> `applying` -> `stored`; `failed`
+  keeps the verified copy and stays restorable). Entries expire after `media.trash.retention_days`;
+  `php artisan media:trash-prune [--limit=500] [--dry-run]` removes expired files.
+- Events: `MediaFileReplacedEvent`, `MediaTrashedEvent`, `MediaRestoredEvent`. Restoring a replacement puts
+  the current file into the trash as a new entry, so a restore can be undone as well.
+- Do not wrap the operations in an outer database transaction: its rollback returns rows, not files.
+- The regular `$media->delete()` is unchanged and still removes the file for good.
+
 ### Format Media URLs
 
 Some cloud providers allow you to create instant transformations of your images and videos using specially formatted URLs. The iXBT fork does not resize through formatters: image resizing lives in `Ixbtcom\Common\Services\ImageService`.

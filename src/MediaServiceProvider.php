@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Elegantly\Media;
 
+use Elegantly\Media\Commands\TrashPruneCommand;
 use Spatie\LaravelPackageTools\Package;
 use Spatie\LaravelPackageTools\PackageServiceProvider;
 
@@ -23,6 +24,8 @@ class MediaServiceProvider extends PackageServiceProvider
             ->hasMigration('create_media_conversions_table')
             ->hasMigration('migrate_state_in_media_conversions_table')
             ->hasMigration('add_state_to_media_table')
+            ->hasMigration('create_media_trash_entries_table')
+            ->hasCommand(TrashPruneCommand::class)
             ->hasViews();
     }
 }
