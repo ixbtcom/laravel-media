@@ -2,7 +2,7 @@
 
 > **Форк `ixbtcom/laravel-media`** (база — upstream `elegantly/laravel-media` v4.7.1, namespace `Elegantly\Media` сохранён); в ixbtwire/ixbtadmin подключается локально через composer `repositories`, не с Packagist.
 > Канонический исходник форка — [GitLab](https://glab.ixbt.site/packages/laravel-media), ветка `master`. Для VCS-установки с доступом к GitLab выполните `composer config repositories.laravel-media vcs https://glab.ixbt.site/packages/laravel-media.git`, затем `composer require ixbtcom/laravel-media:dev-master`.
-> Ниже — README upstream. Отличия форка (Spatie-compat слой, `IdPathGenerator`, pending-Media, убранный генератор конверсий: `Converters/*`, `MediaConversionDefinition`, `MediaZipper`, `Cloudflare*UrlFormatter` — разделы про них ниже не применимы, коммит `8d4ea1d`) и gotchas — в [`CLAUDE.md`](CLAUDE.md).
+> Ниже — README upstream. Отличия форка (Spatie-compat слой, `IdPathGenerator`, pending-Media, убранный генератор конверсий: `Converters/*`, `MediaConversionDefinition`, `MediaZipper`, `Cloudflare*UrlFormatter`, методы `addConversion()`/`dispatchConversion()`/`executeConversion()`/`hasConversion()`/`getParentConversion()`/`getChildrenConversions()`, событие `MediaConversionAddedEvent`, команды `media:generate-conversions` и `media-conversions:retry` — разделы про них ниже не применимы, коммит `8d4ea1d`) и gotchas — в [`CLAUDE.md`](CLAUDE.md).
 
 ## Проверка форка
 
@@ -79,10 +79,9 @@ I developed this package with the highest degree of flexibility possible and I h
 
 ## Requirements
 
-- PHP 8.1+
+- PHP 8.2+
 - Laravel 11.0+
 - `spatie/image` for image conversions
-- `spatie/pdf-to-image` for PDF to image conversions
 - `ffmpeg` for video/audio processing
 
 ## Installation
@@ -280,7 +279,7 @@ This package provides common converter to simplify your work:
 - `MediaMp3Converter`: This conversion optimizes, resizes, converts or extract any audio in mp3 format using `ffmpeg`.
 - `MediaFrameConverter`: This conversion extracts a frame from a video using `ffmpeg`.
 - `MediaThumbnailConverter`: This conversion smartly extracts the best thumbnail from a video using `ffmpeg`.
-- `MediaPdfToImageConverter`: This conversion extracts an image from the PDF using `spatie/pdf-to-image`.
+- `MediaPdfToImageConverter` — удалён вместе с генератором конверсий: PDF-конверсии в форке не поддерживаются.
 
 ```php
 namespace App\Models;
@@ -475,17 +474,8 @@ $media->getWidth();
 To directly access conversions, use:
 
 ```php
-// Check if a conversion exists
-$hasThumbnail = $media->hasConversion('100p');
-
-// Get a specific conversion
+// Get a specific conversion (единственный доступный метод чтения)
 $thumbnailConversion = $media->getConversion('100p');
-
-// Get the 'poster' conversion
-$media->getParentConversion('poster.360p');
-
-// Only get children conversions of poster
-$media->getChildrenConversions('poster');
 ```
 
 ### Blade components
@@ -553,7 +543,7 @@ new MediaCollection(
 
 ### Async vs. Sync Conversions
 
-> **iXBT fork:** immediate conversions are **not** generated for images — `HasMedia` runs them only when `$media->type !== MediaType::Image` (`src/Concerns/HasMedia.php`). Image variants are served by the Thumbor CDN by named size types from `common/config/image_sizes.php` (`img_type()` / `ImageSizeType`), so the mechanics below apply to non-image media (video posters, document previews) only.
+> **iXBT fork:** конверсии не генерируются вообще — генератор удалён. Механика ниже (queued/immediate) не действует; варианты изображений отдаёт Thumbor по именованным размерам из `common/config/image_sizes.php` (`img_type()` / `ImageSizeType`), для остальных медиа доступно только чтение существующих записей через `getConversion()`.
 
 When adding new media, its conversions can be either dispatched asynchronously or generated synchronously.
 
@@ -850,19 +840,7 @@ $media->getParentConversion('poster.360'); // Retrieve the parent (poster) of a 
 $media->getChildrenConversions('poster'); // Retrieve child conversions
 ```
 
-Additionally, you can use an Artisan command to generate conversions with various options:
-
-```bash
-php artisan media:generate-conversions
-```
-
-You can also use the following command to retry failed conversions:
-
-```bash
-php artisan media-conversions:retry
-```
-
-This provides a convenient way to process conversions in bulk or automate them within your workflows.
+В форке команд генерации и повтора конверсий нет: единственная команда пакета — `php artisan media:trash-prune`.
 
 ### Replacing a file in place and the trash
 
@@ -1056,7 +1034,9 @@ class Post extends Model implements InteractWithMedia
 
 ### Ghostscript and Imagick Issues
 
-This package relies on the `spatie/pdf-to-image` library, which uses Ghostscript via Imagick to convert PDFs into images.
+> **iXBT fork:** `spatie/pdf-to-image` не подключён, PDF-конверсии не поддерживаются; раздел оставлен как upstream-справка.
+
+Upstream relies on the `spatie/pdf-to-image` library, which uses Ghostscript via Imagick to convert PDFs into images.
 
 If you encounter errors while generating images from PDFs, such as:
 
