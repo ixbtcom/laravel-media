@@ -275,9 +275,17 @@ final class MediaRightsEvidence
         return $sha256;
     }
 
+    private const INGEST_METHODS = [
+        'file',
+        'url',
+        // Действия галереи медиа: файл вошёл в запись заменой или восстановлением.
+        'gallery_replace',
+        'gallery_restore',
+    ];
+
     private static function normalizeIngestMethod(mixed $method): ?string
     {
-        return is_string($method) && in_array($method, ['file', 'url'], true)
+        return is_string($method) && in_array($method, self::INGEST_METHODS, true)
             ? $method
             : null;
     }
