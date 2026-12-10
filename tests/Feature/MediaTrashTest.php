@@ -215,7 +215,7 @@ it('refuses records the trash cannot hold', function (string $case, MediaTrashRe
         'conversion' => MediaConversionFactory::new()->create(['media_id' => $media->id]),
         'child record' => MediaFactory::new()->create(['relation_id' => $media->id, 'relation_type' => 'poster']),
         'is a child' => $media->update(['relation_id' => MediaFactory::new()->create()->id, 'relation_type' => 'poster']),
-        'directory' => $media->update(['metadata' => ['directory' => true]]),
+        'directory' => $media->patchMetadata(['directory' => true]),
         'no file' => Storage::disk('media')->delete($media->path),
     };
 
@@ -431,7 +431,8 @@ it('writes the new file with the write options of the record', function () {
 it('replaces a record stored under a custom path', function () {
     $media = storedMedia();
     Storage::disk('media')->move($media->path, 'legacy/dir/pic.jpg');
-    $media->update(['path' => 'legacy/dir/pic.jpg', 'metadata' => ['path' => 'legacy/dir']]);
+    $media->update(['path' => 'legacy/dir/pic.jpg']);
+    $media->patchMetadata(['path' => 'legacy/dir']);
     $new = UploadedFile::fake()->image('new.jpg', width: 40, height: 20);
 
     $entry = app(MediaTrash::class)->replace($media, $new);

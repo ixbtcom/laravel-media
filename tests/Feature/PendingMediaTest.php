@@ -147,8 +147,7 @@ it('finalizePending preserves rights evidence byte for byte', function () {
     $model->save();
 
     $media = makePendingMedia($model);
-    $metadata = $media->metadata;
-    $metadata['rights_evidence'] = [
+    $media->patchMetadata(['rights_evidence' => [
         'schema_version' => 1,
         'file' => ['sha256' => str_repeat('a', 64)],
         'embedded' => [
@@ -156,8 +155,7 @@ it('finalizePending preserves rights evidence byte for byte', function () {
             'supplier' => [['value' => 'ТАСС', 'tags' => ['IPTC:Source']]],
         ],
         'extraction' => ['status' => 'success'],
-    ];
-    $media->update(['metadata' => $metadata]);
+    ]]);
     $storedEvidence = $media->metadata['rights_evidence'];
 
     expect($media->finalizePending())->toBeTrue();
@@ -221,9 +219,7 @@ it('does not mark an unowned legacy temp as failed when it is missing locally', 
     $model->save();
 
     $media = makePendingMedia($model, withFile: false);
-    $metadata = $media->metadata;
-    unset($metadata['pending_temp']['node']);
-    $media->update(['metadata' => $metadata]);
+    $media->patchMetadata([], forget: ['pending_temp.node']);
 
     expect($media->finalizePending())->toBeFalse();
     expect($media->refresh()->state)->toBe(MediaState::Pending);
@@ -291,10 +287,7 @@ it('deleting legacy pending media ignores an unavailable temp disk', function ()
     $model->save();
 
     $media = makePendingMedia($model);
-    $metadata = $media->metadata;
-    unset($metadata['pending_temp']['node']);
-    $metadata['pending_temp']['disk'] = 'missing-temp-disk';
-    $media->update(['metadata' => $metadata]);
+    $media->patchMetadata(['pending_temp.disk' => 'missing-temp-disk'], forget: ['pending_temp.node']);
 
     $media->delete();
 
