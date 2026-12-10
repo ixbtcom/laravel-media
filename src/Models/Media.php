@@ -28,15 +28,21 @@ use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Http\File as HttpFile;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use InvalidArgumentException;
+use LogicException;
+use stdClass;
+use UnexpectedValueException;
 
 /**
  * @property int $id
@@ -95,6 +101,23 @@ class Media extends Model
         ];
     }
 
+    /** @return bool */
+    public function save(array $options = [])
+    {
+        if ($this->exists && $this->isDirty('metadata')) {
+            $this->onDirectMetadataWrite();
+        }
+
+        return parent::save($options);
+    }
+
+    protected function onDirectMetadataWrite(): void
+    {
+        if (config()->boolean('media.strict_metadata_writes', false)) {
+            throw new LogicException('Use patchMetadata() to edit saved media metadata.');
+        }
+    }
+
     /**
      * NULL ≡ ready: существующие строки созданы до появления state и не бэкфиллятся.
      */
@@ -130,13 +153,13 @@ class Media extends Model
         }
 
         $thumbhash = $meta['thumbhash'] ?? null;
-        if (is_string($thumbhash) && $thumbhash !== '') {
-            $metadata = is_array($this->metadata) ? $this->metadata : [];
-            if (($metadata['thumbhash'] ?? null) !== $thumbhash) {
-                $metadata['thumbhash'] = $thumbhash;
-                $this->metadata = $metadata;
-                $changed = true;
+        if (is_string($thumbhash) && $thumbhash !== '' && ($this->metadata['thumbhash'] ?? null) !== $thumbhash) {
+            if ($this->exists) {
+                $this->patchMetadata(['thumbhash' => $thumbhash]);
+            } else {
+                $this->metadata = [...($this->metadata ?? []), 'thumbhash' => $thumbhash];
             }
+            $changed = true;
         }
 
         $color = $meta['average_color'] ?? null;
@@ -149,6 +172,168 @@ class Media extends Model
         }
 
         return $changed;
+    }
+
+    /**
+     * Записывает пути существующей записи в порядке $set, затем удаляет пути из $forget.
+     * Сегменты пути — ключи объектов. Запись потомка создаёт объект вместо отсутствующего
+     * или необъектного родителя. Атрибут metadata перечитывается с write-соединения.
+     *
+     * @param  array<string, mixed>  $set
+     * @param  list<string>  $forget
+     */
+    public function patchMetadata(array $set, array $forget = [], bool $quiet = true): static
+    {
+        if (! $this->exists) {
+            throw new LogicException('Metadata can only be patched on saved media.');
+        }
+
+        if ($set === [] && $forget === []) {
+            return $this;
+        }
+
+        $connection = $this->getConnection();
+        $jsonValue = match ($connection->getDriverName()) {
+            'mysql' => 'CAST(? AS JSON)',
+            'sqlite' => 'JSON(?)',
+            default => throw new LogicException('Media metadata patches require MySQL or SQLite.'),
+        };
+        $updatedAt = $this->usesTimestamps() ? $this->getUpdatedAtColumn() : null;
+        $columns = $updatedAt === null ? ['metadata'] : ['metadata', $updatedAt];
+
+        $key = $this->getKeyForSaveQuery();
+        if (! is_int($key) && ! is_string($key)) {
+            throw new LogicException('A media key is needed to patch metadata.');
+        }
+
+        [$original, $stored] = $connection->transaction(function () use ($connection, $columns, $updatedAt, $jsonValue, $set, $forget, $key): array {
+            $row = $this->metadataRowQuery();
+            // Снимок «до» и выбор недостающих родителей относятся к той же строке, которую меняем.
+            $original = (clone $row)->lockForUpdate()->first($columns);
+            if ($original === null) {
+                throw (new ModelNotFoundException)->setModel(static::class, [$key]);
+            }
+
+            $grammar = $connection->getQueryGrammar();
+            $table = $grammar->wrapTable($this->getTable());
+            $id = $grammar->wrap($this->getKeyName());
+            $metadata = $grammar->wrap('metadata');
+            [$expression, $bindings] = $this->metadataPatchSql($original->metadata, $metadata, $jsonValue, $set, $forget);
+            $assignments = "{$metadata} = {$expression}";
+            if ($updatedAt !== null) {
+                $assignments .= ', '.$grammar->wrap($updatedAt).' = ?';
+                $bindings[] = $this->freshTimestampString();
+            }
+            $bindings[] = $key;
+
+            $connection->update("UPDATE {$table} SET {$assignments} WHERE {$id} = ?", $bindings);
+
+            return [(array) $original, (array) $row->first($columns)];
+        });
+
+        foreach ($stored as $attribute => $value) {
+            $this->attributes[$attribute] = $value;
+            $this->original[$attribute] = $original[$attribute];
+        }
+
+        try {
+            if (! $quiet) {
+                $this->changes = array_filter(
+                    $stored,
+                    static fn (mixed $value, string $attribute): bool => $value !== $original[$attribute],
+                    ARRAY_FILTER_USE_BOTH,
+                );
+                if (array_key_exists('previous', get_object_vars($this))) {
+                    $this->previous = array_intersect_key($original, $this->changes);
+                }
+                if ($this->wasChanged('metadata')) {
+                    $this->fireModelEvent('updated', false);
+                }
+            }
+        } finally {
+            $this->syncOriginalAttributes(array_keys($stored));
+        }
+
+        return $this;
+    }
+
+    private function metadataRowQuery(): Builder
+    {
+        return $this->getConnection()->table($this->getTable())
+            ->useWritePdo()
+            ->where($this->getKeyName(), $this->getKeyForSaveQuery());
+    }
+
+    /**
+     * @param  array<string, mixed>  $set
+     * @param  list<string>  $forget
+     * @return array{string, list<string>}
+     */
+    private function metadataPatchSql(?string $original, string $column, string $jsonValue, array $set, array $forget): array
+    {
+        $document = json_decode($original ?? 'null', flags: JSON_THROW_ON_ERROR);
+        $expression = $column;
+        if ($document === null || $document === []) {
+            $document = new stdClass;
+            $expression = 'JSON_OBJECT()';
+        }
+        if (! ($document instanceof stdClass)) {
+            throw new UnexpectedValueException('Media metadata must be a JSON object.');
+        }
+
+        $bindings = [];
+        $assignments = [];
+        foreach ($set as $key => $value) {
+            $segments = self::metadataPathSegments((string) $key);
+            $leaf = array_pop($segments);
+            $parent = $document;
+            $path = '$';
+
+            foreach ($segments as $segment) {
+                $path .= self::metadataMemberPath($segment);
+                if (! (($parent->{$segment} ?? null) instanceof stdClass)) {
+                    $parent->{$segment} = new stdClass;
+                    $assignments[] = '?, JSON_OBJECT()';
+                    $bindings[] = $path;
+                }
+                $parent = $parent->{$segment};
+            }
+
+            $json = json_encode($value, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
+            $parent->{$leaf} = json_decode($json, flags: JSON_THROW_ON_ERROR);
+            $assignments[] = "?, {$jsonValue}";
+            $bindings[] = $path.self::metadataMemberPath($leaf);
+            $bindings[] = $json;
+        }
+        if ($assignments !== []) {
+            $expression = 'JSON_SET('.$expression.', '.implode(', ', $assignments).')';
+        }
+
+        if ($forget !== []) {
+            $paths = array_map(static function (string $key): string {
+                return '$'.implode(array_map(self::metadataMemberPath(...), self::metadataPathSegments($key)));
+            }, $forget);
+            $expression = 'JSON_REMOVE('.$expression.', '.implode(', ', array_fill(0, count($paths), '?')).')';
+            $bindings = [...$bindings, ...$paths];
+        }
+
+        return [$expression, $bindings];
+    }
+
+    private static function metadataMemberPath(string $segment): string
+    {
+        return '.'.json_encode($segment, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    }
+
+    /** @return non-empty-list<string> */
+    private static function metadataPathSegments(string $path): array
+    {
+        $segments = explode('.', $path);
+        if (in_array('', $segments, true)) {
+            throw new InvalidArgumentException('Metadata paths cannot have empty segments.');
+        }
+
+        return $segments;
     }
 
     public function rightsEvidence(): MediaRightsEvidence
@@ -327,11 +512,13 @@ class Media extends Model
                 options: $writeOptions,
             );
 
-            $this->state = MediaState::Ready;
-            $metadata = $this->metadata ?? [];
-            unset($metadata['pending_temp']);
-            $this->metadata = $metadata;
-            $this->save();
+            $this->getConnection()->transaction(function (): void {
+                static::withoutTimestamps(fn () => $this->patchMetadata([], forget: ['pending_temp']));
+                $this->state = MediaState::Ready;
+                if (! $this->save()) {
+                    throw new LogicException('The media ready transition was cancelled.');
+                }
+            });
 
             // Temp-файл НЕ удаляем: блок в открытом редакторе ссылается на temp-URL
             // до пересохранения формы — удаление сломало бы превью. Осиротевшие
@@ -349,11 +536,10 @@ class Media extends Model
 
             return true;
         } catch (\Throwable $e) {
-            // Откат не имеет права персистить in-memory мутации metadata: если throw
-            // случился после unset(pending_temp), failed-строка без temp-ссылки стала бы
-            // невосстановимой (sweep такие строки больше не ретраит).
-            $originalMetadata = $this->getOriginal('metadata');
-            $this->metadata = is_array($originalMetadata) ? $originalMetadata : null;
+            // Сбой перевода в ready сохраняет pending_temp в БД. Синхронизируем
+            // только metadata: несохранённые файловые поля нужны статусу failed.
+            $this->attributes['metadata'] = $this->metadataRowQuery()->value('metadata');
+            $this->syncOriginalAttribute('metadata');
             $this->state = MediaState::Failed;
             $this->save();
 
@@ -1219,6 +1405,8 @@ class Media extends Model
 
     /**
      * Set a custom property value (Spatie-compatible).
+     *
+     * @deprecated Use patchMetadata() on saved media.
      *
      * @param  mixed  $value
      */
