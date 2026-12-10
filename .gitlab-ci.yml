@@ -79,6 +79,13 @@ variables:
         install-php-extensions pcntl
       fi
     - php -r 'foreach (["dom","curl","libxml","mbstring","zip","pcntl","pdo","sqlite3","pdo_sqlite","bcmath","soap","intl","gd","exif","iconv","imagick","fileinfo"] as $extension) { if (!extension_loaded($extension)) { fwrite(STDERR, "Missing PHP extension ".$extension."\n"); exit(1); } }'
+    # Packagist расширяет диапазоны двух advisories из-за оператора OR.
+    # Исключения действуют только для закреплённой версии Laravel в CI.
+    - >-
+      composer require --dev laravel/framework:13.46.0 --no-interaction --no-update
+    - >-
+      composer config --json policy.advisories.ignore-id
+      '{"PKSA-4hy6-m98j-dz9f":"GHSA-5wcm-3v2w-8362 affects Laravel 13 below 13.27.0","PKSA-8qx3-n5y5-vvnd":"GHSA-78fx-h6xr-vch4 affects Laravel 12 and earlier"}'
 
 .media-tools:
   extends: .php
@@ -104,12 +111,9 @@ variables:
 
 tests:
   extends: .media-tools
-  parallel:
-    matrix:
-      - PHP_RUNTIME: ["8.5"]
-        LARAVEL_VERSION: ["13.*"]
+  variables:
+    PHP_RUNTIME: "8.5"
   script:
-    - composer require "laravel/framework:$LARAVEL_VERSION" --no-interaction --no-update
     - composer update --prefer-stable --prefer-dist --no-interaction --no-progress
     - composer audit --format=json > build/composer-audit.json
     - composer show -D
