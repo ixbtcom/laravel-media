@@ -293,9 +293,8 @@ trait HasMedia
         if ($extension !== '') {
             $fileName .= ".{$extension}";
         }
-        $pendingTemp['target_path'] = (new $pathGenerator)->generate($media, null, $fileName);
-        $media->metadata = array_merge($metadata ?? [], ['pending_temp' => $pendingTemp]);
-        $media->saveQuietly();
+        $targetPath = (new $pathGenerator)->generate($media, null, $fileName);
+        $media->patchMetadata(['pending_temp.target_path' => $targetPath]);
 
         if ($this->relationLoaded('media')) {
             $this->media->push($media);

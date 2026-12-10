@@ -378,14 +378,25 @@ class MediaTrash
             return $sameRow;
         }
 
-        // setRawAttributes: forceFill пропустил бы уже закодированный JSON metadata через cast второй раз.
-        $media = (new $model)->setRawAttributes($snapshot);
+        $media = new $model;
         $media->exists = false;
         // Вставка с явным id: без этого Eloquent перезапишет ключ значением lastInsertId().
         $media->incrementing = false;
 
         try {
-            $media->getConnection()->transaction(fn (): bool => $media->save());
+            $connection = $media->getConnection();
+            $columns = $connection->getSchemaBuilder()->getColumns($media->getTable());
+            $writableColumns = array_column(
+                array_filter($columns, static fn (array $column): bool => $column['generation'] === null),
+                null,
+                'name',
+            );
+            // Снимок хранит сырой JSON и вычисляемые колонки. Их значения пересчитает БД.
+            $media->setRawAttributes(array_intersect_key($snapshot, $writableColumns));
+            $connection->transaction(function () use ($media): void {
+                $media->save();
+                $media->refresh();
+            });
         } catch (Throwable $e) {
             // Объект, записанный этим вызовом, убирается; оставшийся от незавершённого удаления - нет.
             if (! $ownFile) {
