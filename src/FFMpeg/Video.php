@@ -10,7 +10,14 @@ class Video extends FFMpeg
 {
     public function metadata(string $input): array
     {
-        [$code, $output] = $this->ffprobe("-v error -select_streams v:0 -show_format -show_streams -print_format json {$input}");
+        [$code, $output] = $this->ffprobe([
+            '-v', 'error',
+            '-select_streams', 'v:0',
+            '-show_format',
+            '-show_streams',
+            '-print_format', 'json',
+            '-i', $input,
+        ]);
 
         $metadata = json_decode(implode('', $output), true);
 
@@ -20,14 +27,26 @@ class Video extends FFMpeg
 
     public function hasAudio(string $input): bool
     {
-        [$code, $output] = $this->ffprobe("-v error -select_streams a -show_entries stream=index -of csv=p=0 {$input}");
+        [$code, $output] = $this->ffprobe([
+            '-v', 'error',
+            '-select_streams', 'a',
+            '-show_entries', 'stream=index',
+            '-of', 'csv=p=0',
+            '-i', $input,
+        ]);
 
         return ! empty($output);
     }
 
     public function hasVideo(string $input): bool
     {
-        [$code, $output] = $this->ffprobe("-v error -select_streams v -show_entries stream=index -of csv=p=0 {$input}");
+        [$code, $output] = $this->ffprobe([
+            '-v', 'error',
+            '-select_streams', 'v',
+            '-show_entries', 'stream=index',
+            '-of', 'csv=p=0',
+            '-i', $input,
+        ]);
 
         return ! empty($output);
     }
@@ -89,7 +108,13 @@ class Video extends FFMpeg
             $this->getScale($width, $height),
         ]);
 
-        return $this->ffmpeg("-ss {$timecode} -i {$input} -vframes 1 -vf \"{$filters}\" {$output}");
+        return $this->ffmpeg([
+            '-ss', (string) $timecode,
+            '-i', $input,
+            '-vframes', '1',
+            '-vf', $filters,
+            $output,
+        ]);
     }
 
     /**
@@ -149,7 +174,18 @@ class Video extends FFMpeg
             $fps ? "fps=fps=min({$fps}\,source_fps)" : 'null',
         ]);
 
-        return $this->ffmpeg("-i {$input} -vf \"{$filters}\" -c:v libx264 -crf {$crf} -preset {$preset} -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart {$output}");
+        return $this->ffmpeg([
+            '-i', $input,
+            '-vf', $filters,
+            '-c:v', 'libx264',
+            '-crf', (string) $crf,
+            '-preset', $preset,
+            '-pix_fmt', 'yuv420p',
+            '-c:a', 'aac',
+            '-b:a', '128k',
+            '-movflags', '+faststart',
+            $output,
+        ]);
     }
 
     /**
@@ -188,6 +224,19 @@ class Video extends FFMpeg
             $fps ? "fps=fps=min({$fps}\,source_fps)" : 'null',
         ]);
 
-        return $this->ffmpeg("-i {$input} -vf \"{$filters}\" -c:v libvpx-vp9 -crf {$crf} -b:v 0 -row-mt 1 -deadline {$deadline} -cpu-used {$cpuUsed} -c:a libopus -b:a 96k -movflags +faststart {$output}");
+        return $this->ffmpeg([
+            '-i', $input,
+            '-vf', $filters,
+            '-c:v', 'libvpx-vp9',
+            '-crf', (string) $crf,
+            '-b:v', '0',
+            '-row-mt', '1',
+            '-deadline', $deadline,
+            '-cpu-used', (string) $cpuUsed,
+            '-c:a', 'libopus',
+            '-b:a', '96k',
+            '-movflags', '+faststart',
+            $output,
+        ]);
     }
 }
