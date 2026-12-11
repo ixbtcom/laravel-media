@@ -10,7 +10,14 @@ class Audio extends FFMpeg
 {
     public function metadata(string $input): array
     {
-        [$code, $output] = $this->ffprobe("-v error -select_streams a:0 -show_format -show_streams -print_format json {$input}");
+        [$code, $output] = $this->ffprobe([
+            '-v', 'error',
+            '-select_streams', 'a:0',
+            '-show_format',
+            '-show_streams',
+            '-print_format', 'json',
+            '-i', $input,
+        ]);
 
         $metadata = json_decode(implode('', $output), true);
 
@@ -43,7 +50,13 @@ class Audio extends FFMpeg
         string $input,
         string $output,
     ): array {
-        return $this->ffmpeg("-i {$input} -vn -acodec libmp3lame -b:a 128k {$output}");
+        return $this->ffmpeg([
+            '-i', $input,
+            '-vn',
+            '-acodec', 'libmp3lame',
+            '-b:a', '128k',
+            $output,
+        ]);
     }
 
     /**
@@ -53,7 +66,14 @@ class Audio extends FFMpeg
         string $input,
         string $output,
     ): array {
-        return $this->ffmpeg("-i {$input} -vn -acodec pcm_s16le -ar 44100 -ac 2 {$output}");
+        return $this->ffmpeg([
+            '-i', $input,
+            '-vn',
+            '-acodec', 'pcm_s16le',
+            '-ar', '44100',
+            '-ac', '2',
+            $output,
+        ]);
     }
 
     /**
@@ -79,7 +99,14 @@ class Audio extends FFMpeg
         string $bitrate = '64k',
         int $channels = 2,
     ): array {
-        return $this->ffmpeg("-i {$input} -vn -c:a aac -b:a {$bitrate} -ac {$channels} {$output}");
+        return $this->ffmpeg([
+            '-i', $input,
+            '-vn',
+            '-c:a', 'aac',
+            '-b:a', $bitrate,
+            '-ac', (string) $channels,
+            $output,
+        ]);
     }
 
     /**

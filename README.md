@@ -216,6 +216,12 @@ return [
          * Set to null to disable logging.
          */
         'log_channel' => null,
+
+        /**
+         * Optional timeout in seconds for FFmpeg and FFprobe processes.
+         * Set to null to disable the timeout.
+         */
+        'timeout' => null,
     ],
 ];
 ```
