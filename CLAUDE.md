@@ -16,6 +16,7 @@
 - **`IdPathGenerator`** — генерация путей по auto-increment ID (совместимо с Spatie `DefaultPathGenerator`): `{prefix}/{id}/filename`
 - **Pending-состояние Media (async-загрузка, 2026-07-24):** enum `MediaState` (`pending|ready|failed`), nullable-колонка `state` (`NULL`≡`ready`, миграция `add_state_to_media_table`); `HasMedia::addPendingMedia()` создаёт Media БЕЗ файла (temp-ссылка в `metadata.pending_temp`, для local-диска обязательна `node` из `media.local_node`, `MediaAddedEvent` НЕ кидается); `Media::finalizePending()` идемпотентно копирует temp→финальный диск под `Cache::lock("media-finalize-{uuid}")` и fail-closed отказывается работать с temp чужой ноды; событие только после копии, post-ready side effects не откатывают state; `deletePendingTempFile()` также проверяет владельца. Не путать с Compat `PendingMediaAdder` (fluent-builder). Потребитель: async-загрузка EditorJS (`ixbtadmin/docs/architecture/editorjs-async-upload.md`)
 - Убрана зависимость `spatie/pdf-to-image`, а вместе с ней (коммит `8d4ea1d`, IXBT-2874) весь генератор конверсий: `src/Converters/*`, `MediaConversionDefinition`, `MediaZipper`, artisan-команды `GenerateMediaConversions`/`RetryMediaConversions`, `Cloudflare*UrlFormatter`. Остались модель `MediaConversion` и enum `MediaConversionState`; PDF- и прочие конверсии в форке не поддерживаются
+- **`Image::dimension()` без `Spatie\Image` (`src/Helpers/Image.php`, коммит `0dc44ec`):** возвращает `?Dimension`; SVG читается напрямую через `XMLReader` (`LIBXML_NONET`, до 256 КиБ заголовка, без Imagick/GD), стандартный растр — через `getimagesize()` с учётом EXIF-ориентации, прочие форматы (например, HEIC) — через header-only `Imagick::pingImage()` с возвратом `null` при `ImagickException`
 
 ## Naming swap (критично!)
 
@@ -55,7 +56,7 @@ src/
 
 ```php
 'model' => Media::class,                        // Можно заменить на свою модель
-'disk' => env('MEDIA_DISK', 'local'),           // Диск хранения
+'disk' => env('MEDIA_DISK', env('FILESYSTEM_DISK', 'local')), // Диск хранения
 'default_url_formatter' => DefaultUrlFormatter::class,
 'default_path_generator' => UuidPathGenerator::class,   // Для Spatie-совместимости: IdPathGenerator::class
 ```

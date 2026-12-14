@@ -13,7 +13,8 @@ PDF-конверсии без удалённой зависимости `spatie/
 
 GitLab CI закрепляет Composer 2.11.1 с включённой security policy и stable-зависимостями.
 `composer audit --format=json` должен завершаться успешно; audit JSON и разрешённый
-`composer.lock` сохраняются как artifacts. Исключений advisories нет.
+`composer.lock` сохраняются как artifacts. В CI для закреплённого `laravel/framework:13.46.0`
+заданы два исключения `policy.advisories.ignore-id` (`PKSA-4hy6-m98j-dz9f`, `PKSA-8qx3-n5y5-vvnd`, см. `.gitlab-ci.yml`).
 Покрытие на PHP 8.5/Xdebug должно быть не ниже 50%; Pint выполняется в режиме `--test`.
 GitLab выполняет проверки в одноразовых `chialab/php`/`php-dev` контейнерах
 на собственных Linux/Docker runners. Media tools и ImageMagick policy
