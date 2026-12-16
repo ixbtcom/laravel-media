@@ -8,6 +8,7 @@ use Elegantly\Media\Events\MediaFileStoredEvent;
 use Elegantly\Media\Models\Media;
 use Elegantly\Media\Tests\Models\TestCollections;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Storage;
 
@@ -136,3 +137,19 @@ function pendingMediaForMetadataPatchTest(array $metadata = []): Media
         metadata: $metadata,
     );
 }
+
+it('stores null instead of an empty object after removing the last metadata key', function (): void {
+    $media = Media::factory()->create(['metadata' => ['title' => 'only']]);
+
+    $media->patchMetadata([], forget: ['title']);
+
+    expect($media->fresh()->metadata)->toBeNull()
+        ->and(DB::table('media')->where('id', $media->id)->value('metadata'))->toBeNull();
+});
+
+it('stores null when media is created with empty metadata', function (): void {
+    $media = Media::factory()->create(['metadata' => []]);
+
+    expect($media->fresh()->metadata)->toBeNull()
+        ->and(DB::table('media')->where('id', $media->id)->value('metadata'))->toBeNull();
+});

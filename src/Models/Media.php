@@ -228,7 +228,13 @@ class Media extends Model
 
             $connection->update("UPDATE {$table} SET {$assignments} WHERE {$id} = ?", $bindings);
 
-            return [(array) $original, (array) $row->first($columns)];
+            $after = $row->first($columns);
+            if ($after !== null && self::isEmptyMetadataJson($after->metadata)) {
+                $connection->update("UPDATE {$table} SET {$metadata} = NULL WHERE {$id} = ?", [$key]);
+                $after = $row->first($columns);
+            }
+
+            return [(array) $original, (array) $after];
         });
 
         foreach ($stored as $attribute => $value) {
@@ -255,6 +261,11 @@ class Media extends Model
         }
 
         return $this;
+    }
+
+    private static function isEmptyMetadataJson(mixed $value): bool
+    {
+        return is_string($value) && json_decode($value, true) === [];
     }
 
     private function metadataRowQuery(): Builder
@@ -343,6 +354,13 @@ class Media extends Model
 
     public static function booted()
     {
+        static::saving(function (Media $media): void {
+            // Пустой объект не несёт данных: колонка хранит NULL, как у записей без метаданных.
+            if ($media->metadata === []) {
+                $media->metadata = null;
+            }
+        });
+
         static::deleting(function (Media $media) {
             $connection = $media->getConnection();
             $table = $media->getTable();
