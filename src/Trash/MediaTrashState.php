@@ -16,4 +16,5 @@ enum MediaTrashState: string
     case Failed = 'failed';
     case Restored = 'restored';
     case Purged = 'purged';
+    case Held = 'held';
 }

@@ -179,6 +179,9 @@ it('tells whether an entry can be restored', function (array $attributes, bool $
     'purged' => [['state' => MediaTrashState::Purged], false],
     'failed without copy' => [['state' => MediaTrashState::Failed, 'copied_at' => null], false],
     'expired' => [['expires_at' => '2020-01-01 00:00:00'], false],
+    'held state' => [['state' => MediaTrashState::Held], false],
+    'copyright hold action' => [['action' => MediaTrashAction::CopyrightHold, 'state' => MediaTrashState::Stored], false],
+    'copyright hold and held' => [['action' => MediaTrashAction::CopyrightHold, 'state' => MediaTrashState::Held], false],
 ]);
 
 // trash() и purge() -----------------------------------------------------------
@@ -732,6 +735,81 @@ it('reaches entries behind the ones it cannot purge', function () {
     expect($trash->prune(limit: 1))->toBe(1)
         ->and($next->refresh()->state)->toBe(MediaTrashState::Purged)
         ->and($stuck->refresh()->state)->toBe(MediaTrashState::Stored);
+});
+
+it('refuses to restore or purge copyright hold entries', function (MediaTrashAction $action, MediaTrashState $state) {
+    $entry = trashEntry([
+        'action' => $action,
+        'state' => $state,
+        'trash_path' => "hold/{$action->value}-{$state->value}.jpg",
+        'expires_at' => now()->addYear(),
+    ]);
+    Storage::disk('media-trash')->put($entry->trash_path, 'archive-content');
+
+    expect($entry->isRestorable())->toBeFalse()
+        ->and(trashReason(fn () => app(MediaTrash::class)->restore($entry)))->toBe(MediaTrashReason::NotRestorable)
+        ->and(trashReason(fn () => app(MediaTrash::class)->purge($entry)))->toBe(MediaTrashReason::Conflict)
+        ->and($entry->refresh()->state)->toBe($state)
+        ->and($entry->purged_at)->toBeNull()
+        ->and($entry->restored_at)->toBeNull();
+
+    Storage::disk('media-trash')->assertExists($entry->trash_path);
+})->with([
+    'copyright hold and held' => [MediaTrashAction::CopyrightHold, MediaTrashState::Held],
+    'copyright hold and stored' => [MediaTrashAction::CopyrightHold, MediaTrashState::Stored],
+    'delete and held' => [MediaTrashAction::Delete, MediaTrashState::Held],
+]);
+
+it('never prunes copyright hold or held entries even with past expires_at', function () {
+    $trash = app(MediaTrash::class);
+    $past = now()->subDay();
+
+    $holdHeld = trashEntry([
+        'media_id' => 101,
+        'action' => MediaTrashAction::CopyrightHold,
+        'state' => MediaTrashState::Held,
+        'trash_path' => 'hold/both.jpg',
+        'expires_at' => $past,
+    ]);
+    $holdStored = trashEntry([
+        'media_id' => 102,
+        'action' => MediaTrashAction::CopyrightHold,
+        'state' => MediaTrashState::Stored,
+        'trash_path' => 'hold/action-only.jpg',
+        'expires_at' => $past,
+    ]);
+    $deleteHeld = trashEntry([
+        'media_id' => 103,
+        'action' => MediaTrashAction::Delete,
+        'state' => MediaTrashState::Held,
+        'trash_path' => 'hold/state-only.jpg',
+        'expires_at' => $past,
+    ]);
+    $expired = trashEntry([
+        'media_id' => 104,
+        'action' => MediaTrashAction::Delete,
+        'state' => MediaTrashState::Stored,
+        'trash_path' => 'trash/expired.jpg',
+        'expires_at' => $past,
+    ]);
+
+    foreach ([$holdHeld, $holdStored, $deleteHeld, $expired] as $entry) {
+        Storage::disk('media-trash')->put($entry->trash_path, 'content');
+    }
+
+    expect($trash->expiredCount())->toBe(1);
+    $this->artisan('media:trash-prune', ['--dry-run' => true])->expectsOutput('1')->assertSuccessful();
+
+    expect($trash->prune())->toBe(1)
+        ->and($holdHeld->refresh()->state)->toBe(MediaTrashState::Held)
+        ->and($holdStored->refresh()->state)->toBe(MediaTrashState::Stored)
+        ->and($deleteHeld->refresh()->state)->toBe(MediaTrashState::Held)
+        ->and($expired->refresh()->state)->toBe(MediaTrashState::Purged);
+
+    Storage::disk('media-trash')->assertExists($holdHeld->trash_path);
+    Storage::disk('media-trash')->assertExists($holdStored->trash_path);
+    Storage::disk('media-trash')->assertExists($deleteHeld->trash_path);
+    Storage::disk('media-trash')->assertMissing($expired->trash_path);
 });
 
 it('exits quietly when the trash is off or its table is missing', function () {
