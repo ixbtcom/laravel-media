@@ -874,7 +874,8 @@ $trash->purge($entry);                                            // remove the 
 - `replace()` requires the same MIME type and updates `size`, `mime_type`, `width`, `height`,
   `aspect_ratio`. `average_color` and `metadata` are left as they are.
 - Every operation is recorded in `media_trash_entries` (`preparing` -> `applying` -> `stored`; `failed`
-  keeps the verified copy and stays restorable). Entries expire after `media.trash.retention_days`;
+  keeps the verified copy and stays restorable; `copyright_hold` / `held` archives are never restorable,
+  purged, or pruned). Entries expire after `media.trash.retention_days`;
   `php artisan media:trash-prune [--limit=500] [--dry-run]` removes expired files.
 - Events: `MediaFileReplacedEvent`, `MediaTrashedEvent`, `MediaRestoredEvent`. Restoring a replacement puts
   the current file into the trash as a new entry, so a restore can be undone as well.

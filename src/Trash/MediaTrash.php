@@ -128,6 +128,10 @@ class MediaTrash
         [$media, $entry] = $this->withLock($entry->media_id, function () use ($entry, $context): array {
             $entry = $this->freshEntry($entry);
 
+            if ($entry !== null && ($entry->action === MediaTrashAction::CopyrightHold || $entry->state === MediaTrashState::Held)) {
+                throw MediaTrashException::because(MediaTrashReason::NotRestorable, 'Архивная запись по авторским правам не подлежит восстановлению.');
+            }
+
             if ($entry === null || ! $entry->isRestorable() || ! $this->objectExists($entry->trash_disk, $entry->trash_path)) {
                 throw MediaTrashException::because(MediaTrashReason::NotRestorable, 'Запись корзины нельзя восстановить: срок истёк, файл очищен или уже восстановлен.');
             }
@@ -162,6 +166,10 @@ class MediaTrash
 
             if ($fresh === null || $fresh->state === MediaTrashState::Purged) {
                 return;
+            }
+
+            if ($fresh->action === MediaTrashAction::CopyrightHold || $fresh->state === MediaTrashState::Held) {
+                throw MediaTrashException::because(MediaTrashReason::Conflict, 'Архивную запись по авторским правам нельзя очистить.');
             }
 
             $error = $this->deleteObject($fresh->trash_disk, $fresh->trash_path);
@@ -226,6 +234,8 @@ class MediaTrash
     {
         return MediaTrashEntry::query()
             ->where('state', '!=', MediaTrashState::Purged->value)
+            ->where('state', '!=', MediaTrashState::Held->value)
+            ->where('action', '!=', MediaTrashAction::CopyrightHold->value)
             ->where('expires_at', '<=', $now ?? now());
     }
 

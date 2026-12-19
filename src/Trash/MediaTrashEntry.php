@@ -64,6 +64,10 @@ class MediaTrashEntry extends Model
 
     public function isRestorable(): bool
     {
+        if ($this->action === MediaTrashAction::CopyrightHold || $this->state === MediaTrashState::Held) {
+            return false;
+        }
+
         return in_array($this->state, [MediaTrashState::Stored, MediaTrashState::Applying, MediaTrashState::Failed], true)
             && $this->copied_at !== null
             && $this->expires_at->isFuture();
